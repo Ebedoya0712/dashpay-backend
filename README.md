@@ -1,128 +1,164 @@
-# ⚡ DashPay Backend — FastAPI & Supabase
+# DashPay Backend
 
-Este es el backend del MVP **DashPay** para el concurso **Shark Bank**. Provee una API REST modular y escalable construida con **FastAPI**, interconectada con **Supabase** como base de datos y motor de persistencia en tiempo real.
+Backend **mobile-first** de DashPay (Scan & Go): autopago sin colas, tickets QR firmados con
+**HMAC-SHA256**, tasa oficial **BCV/BDV** USD→VES y cierres de caja con referencia BDV.
 
----
-
-## 🛠️ Arquitectura del Sistema
-
-El backend está diseñado siguiendo principios de **arquitectura limpia y modular por capas**:
-1. **Rutas (Routes)**: Controladores HTTP que definen los endpoints, gestionan las peticiones y aplican validación automatizada usando Pydantic.
-2. **Servicios (Services)**: Lógica de negocio core (cálculo de IVA, orquestación del flujo de pagos, transiciones de estado, generación de firmas criptográficas).
-3. **Esquemas (Schemas)**: Modelos de datos Pydantic para validación y serialización de datos tipados de entrada/salida.
-4. **Base de Datos & Seguridad (Database & Security)**: Integración con el SDK de Supabase (usando `service_role` para bypass de RLS del backend) y utilidades criptográficas para tokens de salida firmados con JWT (HMAC-SHA256).
+Stack: **Python 3.12+ · FastAPI · Pydantic v2 · SQLAlchemy 2.0 (asyncpg)** sobre
+**Supabase PostgreSQL**, con **Prisma** y SQL de Supabase como fuentes del modelo de datos.
 
 ---
 
-## 🚀 Instalación y Ejecución Rápida
+## 1. Estructura
 
-### Requisitos previos
-- **Python 3.10+** instalado.
-
-### 1. Clonar y configurar entorno
-Crea tu entorno virtual de Python y activa:
-
-```bash
-# Crear entorno virtual
-python -m venv venv
-
-# Activar en Windows (PowerShell)
-.\venv\Scripts\Activate.ps1
-
-# Activar en Linux/macOS
-source venv/bin/activate
+```text
+prisma/schema.prisma           Modelo canónico (10 tablas + enums), sin URLs
+prisma.config.ts               Conexión del CLI/Migrate (DIRECT_URL)
+prisma/client.ts               PrismaClient 7 con driver adapter (DATABASE_URL)
+supabase/migrations/           DDL, constraints, índices, triggers, RLS y helpers
+supabase/seed.sql              Datos demo idempotentes
+app/core/                      Config, JWT Supabase, roles, HMAC y PIN hash
+app/db/                        Engine asyncpg, sesión y Base declarativa
+app/models/                    10 modelos SQLAlchemy 2.0 mapeados al mismo esquema
+app/schemas/                   Request/response Pydantic v2 por módulo
+app/services/                  BCV, checkout, QR security e IA
+app/api/v1/endpoints/          auth, merchants, products, sales, tickets, closures
 ```
 
-Instala todas las dependencias listadas en `requirements.txt`:
+---
+
+## 2. Puesta en marcha
+
+### 2.1 Variables de entorno
+
+```bash
+cp .env.example .env
+# Edita DATABASE_URL, DIRECT_URL, SUPABASE_JWT_SECRET y QR_HMAC_SECRET_KEY.
+```
+
+- `DATABASE_URL`: **Transaction pooler (puerto 6543)**. La API la convierte a
+  `postgresql+asyncpg://` y abre la conexión con `statement_cache_size=0` (obligatorio con PgBouncer
+  en modo transaction).
+- `DIRECT_URL`: **Session pooler (puerto 5432)**. La usan migraciones, seeders y Prisma.
+- `QR_HMAC_SECRET_KEY`: **cámbiala en producción**; rotarla invalida todos los tickets activos.
+- `BCV_RATE_API_URL`: endpoint JSON; se aceptan formatos como `{"usd_to_ves": 36.5}`,
+  `{"data":{"rate":36.5}}` o una lista de objetos con esas claves.
+
+### 2.2 Prisma 7 (validar / generar cliente)
+
+Prisma 7 ya **no acepta `url`/`directUrl` dentro de `schema.prisma`**. Las conexiones viven en
+`prisma.config.ts` y el cliente se crea con un *driver adapter*:
+
+- `prisma.config.ts` → usa `DIRECT_URL` (Session pooler, 5432) para CLI/Migrate.
+- `prisma/client.ts` → crea `new PrismaClient({ adapter })` con `DATABASE_URL` (Transaction pooler, 6543).
+- `prisma/schema.prisma` → solo define el `provider` y el modelo de datos.
+
+```bash
+npm install
+npm run prisma:validate
+npm run prisma:format:check
+npm run prisma:generate
+# Opcional, si prefieres gestionar migraciones con Prisma:
+npm run prisma:migrate -- --name init
+```
+
+### 2.3 Supabase: migración y seed
+
+Opción A — SQL Editor de Supabase:
+
+1. Pega y ejecuta `supabase/migrations/0001_init.sql`.
+2. Crea en **Authentication → Users** los usuarios `owner@dashpay.demo` y `guard@dashpay.demo`.
+3. Ejecuta `supabase/seed.sql` (idempotente). El seed crea los perfiles solo si esos usuarios existen.
+4. Copia el `access_token` de cualquiera de esos usuarios para probar endpoints protegidos.
+
+Opción B — CLI:
+
+```bash
+supabase link --project-ref <tu-ref>
+supabase db push
+supabase db execute --file supabase/seed.sql
+```
+
+Opción C — script repetible del repo (recomendado): usa `DIRECT_URL`, aplica migración + seed y
+verifica los conteos. Se puede ejecutar las veces que quiera sin duplicar registros:
 
 ```bash
 pip install -r requirements.txt
+python scripts/apply_supabase.py
+# Solo verificar sin escribir:
+python scripts/apply_supabase.py --verify-only
 ```
 
-### 2. Configurar variables de entorno
-Crea o edita tu archivo `.env` basado en el archivo `.env.example`:
+El seed crea los perfiles demo solo si ya existen en `auth.users`; si no hay usuarios, termina
+correctamente con `profiles = 0`. La funcionalidad de IA está pausada y su fila demo se elimina en
+cada ejecución.
 
-```ini
-SUPABASE_URL=https://tu-proyecto.supabase.co
-SUPABASE_SERVICE_KEY=tu-service-role-key-aqui
-QR_SECRET_KEY=tu-firma-secreta-para-qr
-BANCARIBE_WEBHOOK_SECRET=bancaribe-webhook-secret-key
-```
-
-> [!IMPORTANT]
-> Debes usar el **Service Role Key** de Supabase en `SUPABASE_SERVICE_KEY` para permitir que el backend eluda las políticas de RLS e inserte/actualice registros libremente.
-
-### 3. Ejecutar la Base de Datos
-1. Ve al panel de Supabase.
-2. Abre la sección de **SQL Editor**.
-3. Pega e inicializa el script completo ubicado en `sql/schema.sql`. Este script creará las tablas `profiles`, `stores`, `products` y `transactions`, definirá los enums, registrará los triggers automáticos de `updated_at`, habilitará RLS y sembrará datos demo de prueba.
-
-### 4. Iniciar el Servidor FastAPI
-Ejecuta uvicorn para levantar la API en desarrollo con recarga automática:
+### 2.4 API
 
 ```bash
-uvicorn main:app --reload --port 8000
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn app.main:app --reload
 ```
 
-- **Documentación Interactiva (Swagger UI)**: http://127.0.0.1:8000/docs
-- **Documentación Alternativa (ReDoc)**: http://127.0.0.1:8000/redoc
-- **Verificación de Salud**: http://127.0.0.1:8000/health
+- Swagger: `http://127.0.0.1:8000/docs`
+- Healthcheck: `http://127.0.0.1:8000/health`
+- Base API: `http://127.0.0.1:8000/api/v1`
+
+Docker:
+
+```bash
+docker build -t dashpay-backend .
+docker run --env-file .env -p 8000:8000 dashpay-backend
+```
 
 ---
 
-## 🔄 Flujo Completo de Operación del MVP
+## 3. Flujo de negocio
 
-### 1. Intención de Pago (Checkout)
-Cuando el cliente en la app móvil de Flutter escanea los productos y hace clic en **"Pagar con Bancaribe"**, la app hace un `POST` al backend.
+1. **Alta**: un usuario Supabase sin perfil llama a `POST /api/v1/merchants` y queda como `owner`.
+2. **Catálogo**: `POST /api/v1/products` (o `seed.sql`).
+3. **Checkout**: `POST /api/v1/sales/checkout` (público con `merchant_id`, o autenticado).
+   - Bloquea las filas de productos, valida stock, descuenta inventario de forma condicional.
+   - Obtiene la tasa BCV (caché TTL configurable) y calcula `subtotal_usd`, `total_ves`.
+   - Crea la venta en `pending`, sus ítems y un ticket `#DP-XXXX` con firma HMAC.
+   - Devuelve el `payload` exacto que el móvil debe renderizar como QR.
+4. **Pago**: `POST /api/v1/sales/{id}/pay` con referencia BDV/Pago Móvil/USDT.
+5. **Salida**: el guardia envía el contenido del QR a `POST /api/v1/tickets/scan`.
+   - Se verifica la firma sobre `ticket_code|sale_id|merchant_id`.
+   - Un `UPDATE ... WHERE status = 'active'` garantiza que un segundo intento devuelva
+     `already_redeemed`. Toda tentativa se escribe en `security_scan_logs`.
+6. **Cierre**: `POST /api/v1/closures` → `POST /api/v1/closures/{id}/close`, que suma las ventas
+   `paid` sin cierre, las asocia al cierre y guarda el total USD/VES y la referencia BDV.
 
-- **Endpoint**: `POST /api/v1/payments/checkout`
-- **Request Body**:
-  ```json
-  {
-    "customer_id": "a0000000-0000-0000-0000-000000000001",
-    "store_id": "b0000000-0000-0000-0000-000000000001",
-    "items": [
-      {
-        "product_id": "c0000000-0000-0000-0000-000000000001",
-        "name": "Coca-Cola 600ml",
-        "barcode": "7501000111011",
-        "price": 1.50,
-        "quantity": 2
-      }
-    ]
-  }
-  ```
-- **Acción**: Crea la transacción en Supabase con estado `PENDING`, calcula el total final sumándole el **16% de IVA**, y retorna el `transaction_id` y `transaction_code`.
+### Ejemplo de payload QR
 
-### 2. Conciliación Bancaria (Webhook de Bancaribe)
-Simula el momento en el que el banco procesa la transferencia/pago móvil y le notifica al comercio que los fondos fueron transferidos con éxito.
+```json
+{"c":"#DP-8492","i":"9b2d...","m":"6e1f...","s":"A1b2C3...","t":"DP"}
+```
 
-- **Endpoint**: `POST /api/v1/payments/bancaribe-webhook`
-- **Request Body**:
-  ```json
-  {
-    "transaction_code": "TXN-XXXXXX",
-    "bank_reference": "REF-987654321",
-    "authorization_code": "AUTH-123456",
-    "amount": 3.48,
-    "status": "approved",
-    "webhook_secret": "bancaribe-webhook-secret-key"
-  }
-  ```
-- **Acción**:
-  1. Valida que el secret del webhook sea correcto.
-  2. Valida que el monto concuerde con el total esperado.
-  3. Cambia el estado de la transacción en Supabase a `PAID`.
-  4. Genera un **Token JWT único firmado criptográficamente** que expira en 24 horas y contiene el hash seguro del recibo.
-  5. Retorna el token al frontend Flutter para que renderice el **QR de Salida**.
+### Roles
 
-### 3. Verificación de Salida (Guardia/Portero)
-En la puerta de la tienda, el guardia de seguridad escanea el código QR del cliente mediante una interfaz especial y envía la información al backend.
+| Rol     | Permisos principales |
+|---------|----------------------|
+| `owner` | Config del comercio, productos, ventas, cierres, equipo, stock |
+| `guard` | Lectura de ventas/tickets y escaneo de salida; sin cambios de configuración |
 
-- **Endpoint**: `GET /api/v1/payments/verify-qr/{transaction_id}`
-- **Query Params**: `qr_token` (opcional, valida criptográficamente que no esté adulterado ni vencido), `guard_id` (opcional, rastrea qué guardia validó la salida).
-- **Acción**:
-  1. Si se provee `qr_token`, desencripta y valida el JWT usando `QR_SECRET_KEY`.
-  2. Consulta a Supabase para verificar que el estado de la transacción sea `PAID`.
-  3. Actualiza el estado a `VERIFIED_EXIT`, registrando `verified_at` y el `verified_by`.
-  4. Cierra el ciclo de compra de manera segura previniendo la doble salida con una misma orden.
+El JWT de Supabase se valida por firma HS256, audiencia `authenticated` y expiración.
+El **rol autoritativo** es `profiles.role` en la base de datos, no el claim del token.
+Las políticas RLS base limitan el acceso por `merchant_id` mediante
+`public.app_merchant_id()` (SECURITY DEFINER) para evitar recursión.
+
+---
+
+## 4. Notas de consistencia del esquema
+
+- Los nombres de enum en PostgreSQL (`"Role"`, `"SaleStatus"`, `"ScanResult"`, …) coinciden
+  con `prisma/schema.prisma` y con `app/models/enums.py`.
+- Los tipos numéricos son `NUMERIC(14,2)` para totales y `NUMERIC(14,4)` para la tasa;
+  todo cálculo usa `Decimal` con `ROUND_HALF_UP`.
+- `settings` y `extracted_items` son `JSONB`; `bdv_account_number` exige exactamente 20 dígitos.
+- `tickets.sale_id` y `tickets.ticket_code` son únicos, y `redeemed_at` solo se escribe
+  mediante transición atómica a `redeemed`.
+- El backend **no ejecuta `CREATE TABLE`**: el esquema lo gestionan Prisma/SQL de Supabase.
+  `init_db()` solo verifica conectividad al arrancar.

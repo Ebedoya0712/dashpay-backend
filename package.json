@@ -1,0 +1,26 @@
+{
+  "name": "dashpay-backend-schema",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Fuente Prisma del modelo de datos de DashPay (SQLAlchemy y Supabase comparten este esquema)",
+  "scripts": {
+    "prisma:validate": "prisma validate",
+    "prisma:format": "prisma format",
+    "prisma:format:check": "prisma format --check",
+    "prisma:generate": "prisma generate",
+    "prisma:migrate": "prisma migrate dev",
+    "prisma:deploy": "prisma migrate deploy",
+    "prisma:push": "prisma db push",
+    "prisma:studio": "prisma studio"
+  },
+  "dependencies": {
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
+    "dotenv": "^16.4.5",
+    "pg": "^8.13.0"
+  },
+  "devDependencies": {
+    "prisma": "^7.10.1"
+  }
+}

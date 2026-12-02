@@ -1,17 +1,19 @@
-"""Schemas de respuesta compartidos."""
+from __future__ import annotations
 
-from pydantic import BaseModel
+from typing import Generic, TypeVar
 
+from pydantic import BaseModel, ConfigDict, Field
 
-class ApiResponse(BaseModel):
-    """Respuesta genérica de la API."""
-    success: bool
-    message: str
-    data: dict | list | None = None
+T = TypeVar("T")
 
 
-class ErrorResponse(BaseModel):
-    """Respuesta de error estándar."""
-    success: bool = False
-    error: str
-    detail: str | None = None
+class Page(BaseModel, Generic[T]):
+    """Envelope de paginación reutilizable en todos los listados."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    items: list[T]
+    total: int = Field(ge=0)
+    page: int = Field(ge=1)
+    size: int = Field(ge=1, le=100)
+    pages: int = Field(ge=0)

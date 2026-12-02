@@ -1,0 +1,251 @@
+// DashPay — modelo de datos unificado.
+// Esta misma definición se replica en supabase/migrations/0001_init.sql y en app/models/.
+// Prisma se usa como herramienta de validación/generación de cliente dentro del backend.
+//
+// Prisma 7+: las URLs de conexión NO van aquí. Están en ../prisma.config.ts:
+//   - CLI/Migrate  -> DIRECT_URL (Session pooler, 5432)
+//   - PrismaClient -> adapter con DATABASE_URL (Transaction pooler, 6543) en prisma/client.ts
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  owner
+  guard
+  customer
+}
+
+enum SettlementStatus {
+  pending
+  settled
+  discrepancy
+}
+
+enum SaleChannel {
+  self_checkout_qr
+  merchant_assisted
+}
+
+enum PaymentMethod {
+  pago_movil_bdv
+  transfer_bdv
+  cash_usd
+  usdt
+}
+
+enum SaleStatus {
+  pending
+  paid
+  cancelled
+}
+
+enum TicketStatus {
+  active
+  redeemed
+  voided
+}
+
+enum FulfillmentType {
+  self_scan
+}
+
+enum FulfillmentStatus {
+  not_required
+  preparing
+  ready
+  delivered
+}
+
+enum ScanResult {
+  valid_approved
+  already_redeemed
+  invalid_signature
+  not_found
+}
+
+model Merchant {
+  id                 String   @id @default(uuid()) @db.Uuid
+  business_name      String   @db.VarChar(150)
+  rif                String   @unique @db.VarChar(20)
+  address            String?
+  bdv_account_number String   @db.Char(20)
+  settings           Json     @default("{}") @db.JsonB
+  is_active          Boolean  @default(true)
+  created_at         DateTime @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime @updatedAt @db.Timestamptz(6)
+
+  profiles           Profile[]
+  products           Product[]
+  cash_closures      CashClosure[]
+  sales              Sale[]
+  tickets            Ticket[]
+  security_scan_logs SecurityScanLog[]
+
+  @@map("merchants")
+}
+
+model Profile {
+  // id === auth.users.id de Supabase. No se genera en Prisma.
+  id            String   @id @db.Uuid
+  merchant_id   String?  @db.Uuid
+  full_name     String   @db.VarChar(120)
+  email         String?  @db.VarChar(255)
+  document      String?  @db.VarChar(30)
+  phone         String?  @db.VarChar(30)
+  role          Role
+  pin_hash      String?
+  assigned_gate String?  @db.VarChar(50)
+  is_active     Boolean  @default(true)
+  created_at    DateTime @default(now()) @db.Timestamptz(6)
+
+  merchant         Merchant?         @relation(fields: [merchant_id], references: [id], onDelete: Cascade)
+  owned_sales      Sale[]            @relation("SaleOwner")
+  closed_closures  CashClosure[]     @relation("ClosureGuard")
+  redeemed_tickets Ticket[]          @relation("RedeemedTickets")
+  scan_logs        SecurityScanLog[] @relation("GuardScanLogs")
+
+  @@index([merchant_id], map: "idx_profiles_merchant")
+  @@map("profiles")
+}
+
+model ExchangeRate {
+  id         String   @id @default(uuid()) @db.Uuid
+  usd_to_ves Decimal  @db.Decimal(14, 4)
+  source     String   @db.VarChar(80)
+  fetched_at DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([fetched_at], map: "idx_exchange_rates_fetched_at")
+  @@map("exchange_rates")
+}
+
+model Product {
+  id                    String   @id @default(uuid()) @db.Uuid
+  merchant_id           String   @db.Uuid
+  name                  String   @db.VarChar(180)
+  sku                   String   @db.VarChar(80)
+  barcode               String?  @db.VarChar(64)
+  category              String?  @db.VarChar(80)
+  price_usd             Decimal  @db.Decimal(12, 2)
+  stock_quantity        Int      @default(0)
+  min_stock_alert       Int      @default(5)
+  requires_prescription Boolean  @default(false)
+  is_active             Boolean  @default(true)
+  created_at            DateTime @default(now()) @db.Timestamptz(6)
+  updated_at            DateTime @updatedAt @db.Timestamptz(6)
+
+  merchant   Merchant   @relation(fields: [merchant_id], references: [id], onDelete: Cascade)
+  sale_items SaleItem[]
+
+  @@unique([merchant_id, sku], map: "uq_products_merchant_sku")
+  @@index([merchant_id, is_active], map: "idx_products_merchant_active")
+  @@index([merchant_id, barcode], map: "idx_products_merchant_barcode")
+  @@map("products")
+}
+
+model CashClosure {
+  id                String           @id @default(uuid()) @db.Uuid
+  merchant_id       String           @db.Uuid
+  closed_by_id      String?          @db.Uuid
+  total_usd         Decimal          @default(0) @db.Decimal(14, 2)
+  total_ves         Decimal          @default(0) @db.Decimal(14, 2)
+  bdv_reference     String?          @db.VarChar(60)
+  settlement_status SettlementStatus @default(pending)
+  opened_at         DateTime         @default(now()) @db.Timestamptz(6)
+  closed_at         DateTime?        @db.Timestamptz(6)
+
+  merchant  Merchant @relation(fields: [merchant_id], references: [id], onDelete: Cascade)
+  closed_by Profile? @relation("ClosureGuard", fields: [closed_by_id], references: [id], onDelete: SetNull)
+  sales     Sale[]
+
+  @@index([merchant_id, opened_at], map: "idx_closures_merchant_opened")
+  @@map("cash_closures")
+}
+
+model Sale {
+  id             String        @id @default(uuid()) @db.Uuid
+  merchant_id    String        @db.Uuid
+  owner_id       String?       @db.Uuid
+  closure_id     String?       @db.Uuid
+  channel        SaleChannel
+  payment_method PaymentMethod
+  bank_reference String?       @db.VarChar(80)
+  subtotal_usd   Decimal       @db.Decimal(14, 2)
+  total_usd      Decimal       @db.Decimal(14, 2)
+  total_ves      Decimal       @db.Decimal(14, 2)
+  bcv_rate_used  Decimal       @db.Decimal(14, 4)
+  status         SaleStatus    @default(pending)
+  created_at     DateTime      @default(now()) @db.Timestamptz(6)
+
+  merchant Merchant       @relation(fields: [merchant_id], references: [id], onDelete: Cascade)
+  owner    Profile?       @relation("SaleOwner", fields: [owner_id], references: [id], onDelete: SetNull)
+  closure  CashClosure?   @relation(fields: [closure_id], references: [id], onDelete: SetNull)
+  items    SaleItem[]
+  ticket   Ticket?
+
+  @@index([merchant_id, created_at], map: "idx_sales_merchant_created")
+  @@index([merchant_id, status], map: "idx_sales_merchant_status")
+  @@index([closure_id], map: "idx_sales_closure")
+  @@map("sales")
+}
+
+model SaleItem {
+  id                    String  @id @default(uuid()) @db.Uuid
+  sale_id               String  @db.Uuid
+  product_id            String  @db.Uuid
+  product_name_snapshot String  @db.VarChar(180)
+  quantity              Int
+  unit_price_usd        Decimal @db.Decimal(12, 2)
+  subtotal_usd          Decimal @db.Decimal(14, 2)
+
+  sale    Sale    @relation(fields: [sale_id], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [product_id], references: [id], onDelete: Restrict)
+
+  @@index([sale_id], map: "idx_sale_items_sale")
+  @@map("sale_items")
+}
+
+model Ticket {
+  id                   String            @id @default(uuid()) @db.Uuid
+  sale_id              String            @unique @db.Uuid
+  merchant_id          String            @db.Uuid
+  ticket_code          String            @unique @db.VarChar(16)
+  qr_signature         String            @db.VarChar(128)
+  status               TicketStatus      @default(active)
+  fulfillment_type     FulfillmentType   @default(self_scan)
+  fulfillment_status   FulfillmentStatus @default(not_required)
+  redeemed_at          DateTime?         @db.Timestamptz(6)
+  redeemed_by_guard_id String?           @db.Uuid
+  created_at           DateTime          @default(now()) @db.Timestamptz(6)
+
+  sale              Sale              @relation(fields: [sale_id], references: [id], onDelete: Cascade)
+  merchant          Merchant          @relation(fields: [merchant_id], references: [id], onDelete: Cascade)
+  redeemed_by_guard Profile?          @relation("RedeemedTickets", fields: [redeemed_by_guard_id], references: [id], onDelete: SetNull)
+  scan_logs         SecurityScanLog[]
+
+  @@index([merchant_id, status], map: "idx_tickets_merchant_status")
+  @@map("tickets")
+}
+
+model SecurityScanLog {
+  id          String     @id @default(uuid()) @db.Uuid
+  merchant_id String     @db.Uuid
+  guard_id    String?    @db.Uuid
+  ticket_id   String?    @db.Uuid
+  raw_input   String     @db.Text
+  scan_result ScanResult
+  scanned_at  DateTime   @default(now()) @db.Timestamptz(6)
+
+  merchant Merchant @relation(fields: [merchant_id], references: [id], onDelete: Cascade)
+  guard    Profile? @relation("GuardScanLogs", fields: [guard_id], references: [id], onDelete: SetNull)
+  ticket   Ticket?  @relation(fields: [ticket_id], references: [id], onDelete: SetNull)
+
+  @@index([merchant_id, scanned_at], map: "idx_scan_logs_merchant_scanned")
+  @@map("security_scan_logs")
+}
+

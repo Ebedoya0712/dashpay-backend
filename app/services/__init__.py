@@ -1,1 +1,1 @@
-"""Paquete de servicios de negocio."""
+"""Lógica de negocio de DashPay."""

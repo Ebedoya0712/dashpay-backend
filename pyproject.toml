@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dashpay-backend"
+version = "1.0.0"
+description = "Backend Scan & Go de DashPay: autopago, tasa BCV, QR firmado y cierres BDV"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0,<1.0.0",
+    "uvicorn[standard]>=0.32.0,<1.0.0",
+    "sqlalchemy[asyncio]>=2.0.36,<3.0.0",
+    "asyncpg>=0.30.0,<1.0.0",
+    "pydantic[email]>=2.9.0,<3.0.0",
+    "pydantic-settings>=2.6.0,<3.0.0",
+    "python-jose[cryptography]>=3.3.0,<4.0.0",
+    "httpx>=0.27.0,<1.0.0",
+    "python-multipart>=0.0.12,<1.0.0",
+    "python-dotenv>=1.0.0,<2.0.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+# B008: FastAPI declara dependencias en los defaults; UP042/UP046: estilo de enums.
+ignore = ["B008", "UP042", "UP046"]
+
+[tool.ruff.lint.per-file-ignores]
+# Los modelos usan anotaciones diferidas y relaciones por nombre de clase.
+"app/models/*.py" = ["F821"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

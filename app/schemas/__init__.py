@@ -1,1 +1,1 @@
-"""Paquete de schemas Pydantic."""
+"""Esquemas Pydantic v2 de request/response."""
